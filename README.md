@@ -23,8 +23,6 @@
   <strong>The Thirty-seventh Annual Conference on Neural Information Processing Systems (NeurIPS), 2023</strong>
 </p>
 
-<p><code>Imbalanced Node Classification · Graph Neural Networks · Bias-Variance Decomposition</code></p>
-
 <p>
   <a href="mailto:yanliangfdu@gmail.com">
     <img src="https://readme-typing-svg.demolab.com?font=Inter&amp;weight=700&amp;size=18&amp;pause=1200&amp;color=C56A4A&amp;center=true&amp;vCenter=true&amp;width=860&amp;lines=Real-time+Q%26A+%E2%80%A2+code+contributions+%E2%80%A2+pull+requests;contact%3A+yanliangfdu%40gmail.com" alt="Real-time Q&amp;A, code contributions, pull requests, and contact">
