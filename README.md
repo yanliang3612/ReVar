@@ -25,6 +25,12 @@
 
 <p><code>Imbalanced Node Classification · Graph Neural Networks · Bias-Variance Decomposition</code></p>
 
+<p>
+  <a href="mailto:yanliangfdu@gmail.com">
+    <img src="https://readme-typing-svg.demolab.com?font=Inter&amp;weight=700&amp;size=18&amp;pause=1200&amp;color=C56A4A&amp;center=true&amp;vCenter=true&amp;width=860&amp;lines=Real-time+Q%26A+%E2%80%A2+code+contributions+%E2%80%A2+pull+requests;contact%3A+yanliangfdu%40gmail.com" alt="Real-time Q&amp;A, code contributions, pull requests, and contact">
+  </a>
+</p>
+
 </div>
 
 ---
@@ -632,7 +638,11 @@ python main.py \
 
 All algorithms and models are implemented in Python and PyTorch Geometric. The experiments were conducted on a server equipped with an NVIDIA GeForce RTX 3090 GPU (24 GB) and an Intel Xeon Silver 4210R CPU @ 2.40 GHz.
 
-## 6. Citation
+## 6. Acknowledgement
+
+This work is supported by the National Natural Science Foundation of China under Grants U2241212 and 62276066. We thank Jaeyun Song for organizing the baseline implementations in the [TAM framework](https://github.com/Jaeyun-Song/TAM).
+
+## 7. Citation
 
 If you find this work useful, please cite:
 
@@ -645,7 +655,3 @@ If you find this work useful, please cite:
   url       = {https://openreview.net/forum?id=0gvtoxhvMY}
 }
 ```
-
-## 7. Acknowledgement
-
-This work is supported by the National Natural Science Foundation of China under Grants U2241212 and 62276066. We thank Jaeyun Song for organizing the baseline implementations in the [TAM framework](https://github.com/Jaeyun-Song/TAM).
