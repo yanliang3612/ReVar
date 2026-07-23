@@ -1,390 +1,457 @@
-from .RVGNN import RVGNN
-import torch
-from src.transform import get_graph_drop_transform
-from src.utils import compute_accuracy
 import os.path as osp
 import statistics
 
+import torch
 import torch.nn.functional as F
-from torch.optim import Adam
-from src.sampling import Sampler
-from src.utils import set_random_seeds
-from copy import deepcopy
-from src.data import Planetoid
-from src.imbalance import Imbalance, Imbalance_
-from src.data import data_mask,data_mask_computersrandom,data_mask_csrandom
 import torch_geometric.transforms as T
-from layers import GNN, Classifier
+from torch.optim import Adam
+from torch_geometric.datasets import Amazon, Coauthor
+
+from layers import Classifier, GNN
 from src.classcenter import classcenter
+from src.data import (
+    Planetoid,
+    data_mask,
+    data_mask_computersrandom,
+    data_mask_csrandom,
+    make_longtailed_data_remove,
+    more_information,
+)
+from src.imbalance import Imbalance, Imbalance_
+from src.sampling import Sampler
 from src.supconloss import supconloss2
-from src.data import make_longtailed_data_remove,more_information
+from src.transform import get_graph_drop_transform
+from src.utils import compute_accuracy, set_random_seeds
+
+from .RVGNN import RVGNN
 
 
+METRIC_NAMES = (
+    "train_acc",
+    "val_acc",
+    "test_acc",
+    "train_bacc",
+    "val_bacc",
+    "test_bacc",
+    "train_f1",
+    "val_f1",
+    "test_f1",
+)
+PLANETOID_DATASETS = {"Cora", "CiteSeer", "PubMed"}
 
-class Base_Trainer:
+
+class BaseTrainer:
+    """Shared experiment bookkeeping and evaluation logic."""
+
     def __init__(self, args):
-
         self.args = args
-        self.device =torch.device(f'cuda:{self.args.device}' if torch.cuda.is_available() else 'cpu')
-        torch.cuda.set_device(self.device)
+        self.device = torch.device(
+            f"cuda:{args.device}" if torch.cuda.is_available() else "cpu"
+        )
+        if self.device.type == "cuda":
+            torch.cuda.set_device(self.device)
 
-        self.path = osp.join(args.datadir, self.args.dataset)
- 
-        self.hidden_layers = [self.args.dim for i in range(self.args.layers)]
+        self.path = osp.join(args.datadir, args.dataset)
+        self.hidden_layers = [args.dim] * args.layers
 
+        self.best_val = 0.0
+        self.epochs_without_improvement = 0
+        self.epoch_list = []
+        self.results = {name: [] for name in METRIC_NAMES}
+        self.running_results = {name: [] for name in METRIC_NAMES}
 
-        # For Evaluation
-        self.best_val = 0
-        self.epoch_list = []  # for epoch select
-
-        self.train_accs = []
-        self.valid_accs = []
-        self.test_accs = []
-
-
-        self.train_baccs = []
-        self.valid_baccs = []
-        self.test_baccs = []
-
-
-        self.train_f1 = []
-        self.valid_f1 = []
-        self.test_f1 = []
-
-
-        self.running_train_accs = []
-        self.running_valid_accs = []
-        self.running_test_accs = []
-
-        self.running_train_baccs = []
-        self.running_valid_baccs = []
-        self.running_test_baccs = []
-
-        self.running_train_f1 = []
-        self.running_valid_f1 = []
-        self.running_test_f1 = []
-
-        
-    def evaluate(self, batch_data, st, epoch=-1):
-
-        # Classifier Accuracy
+    def evaluate(self, data, status, epoch=-1):
         self.model.eval()
-        _, preds = self.model.cls(batch_data)   # 分类结果
+        with torch.no_grad():
+            _, predictions = self.model.cls(data)
 
-        train_acc, val_acc, test_acc,train_bacc,val_bacc,test_bacc,train_f1,val_f1,test_f1 = compute_accuracy(preds, batch_data.y, self.train_mask, self.val_mask,
-                                                        self.test_mask)      #
-        self.running_train_accs.append(train_acc)                            #
-        self.running_valid_accs.append(val_acc)
-        self.running_test_accs.append(test_acc)
+        scores = compute_accuracy(
+            predictions,
+            data.y,
+            self.train_mask,
+            self.val_mask,
+            self.test_mask,
+        )
+        metrics = dict(zip(METRIC_NAMES, scores))
+        for name, value in metrics.items():
+            self.running_results[name].append(float(value))
 
-        self.running_train_baccs.append(train_bacc)
-        self.running_valid_baccs.append(val_bacc)
-        self.running_test_baccs.append(test_bacc)
-
-        self.running_train_f1.append(train_f1)
-        self.running_valid_f1.append(val_f1)
-        self.running_test_f1.append(test_f1)
-
-
-        if val_acc > self.best_val:
-            self.best_val = val_acc
-            self.cnt = 0
+        if metrics["val_acc"] > self.best_val:
+            self.best_val = metrics["val_acc"]
+            self.epochs_without_improvement = 0
         else:
-            self.cnt += 1
+            self.epochs_without_improvement += 1
 
-        st += '| train_acc: {:.2f} | valid_acc : {:.2f} | test_acc : {:.2f}| ' \
-              'train_bacc: {:.2f} | valid_bacc : {:.2f} | test_bacc : {:.2f}' \
-              '| train_f1: {:.2f} | valid_f1 : {:.2f} | test_f1 : {:.2f}' \
-            .format(train_acc, val_acc, test_acc,train_bacc,val_bacc,test_bacc,train_f1,val_f1,test_f1)
+        status += (
+            "| train_acc: {train_acc:.2f} | valid_acc: {val_acc:.2f} "
+            "| test_acc: {test_acc:.2f} "
+            "| train_bacc: {train_bacc:.2f} | valid_bacc: {val_bacc:.2f} "
+            "| test_bacc: {test_bacc:.2f} "
+            "| train_f1: {train_f1:.2f} | valid_f1: {val_f1:.2f} "
+            "| test_f1: {test_f1:.2f}"
+        ).format(**metrics)
         if epoch % 50 == 0:
-            print(st)
-
+            print(status)
 
     def save_results(self, fold):
+        selected_epoch = max(
+            range(len(self.running_results["val_acc"])),
+            key=self.running_results["val_acc"].__getitem__,
+        )
+        self.epoch_list.append(selected_epoch)
 
-        train_acc, val_acc, test_acc= torch.tensor(self.running_train_accs), torch.tensor(
-            self.running_valid_accs), torch.tensor(self.running_test_accs)
+        for name in METRIC_NAMES:
+            self.results[name].append(
+                self.running_results[name][selected_epoch]
+            )
 
-        train_bacc, val_bacc, test_bacc = torch.tensor(self.running_train_baccs), torch.tensor(
-            self.running_valid_baccs), torch.tensor(self.running_test_baccs)
+        if fold + 1 < self.args.repetitions:
+            self.running_results = {name: [] for name in METRIC_NAMES}
+            self.epochs_without_improvement = 0
+            self.best_val = 0.0
 
-        train_f1, val_f1, test_f1 = torch.tensor(self.running_train_f1), torch.tensor(
-            self.running_valid_f1), torch.tensor(self.running_test_f1)
+    def _mean(self, metric_name):
+        return statistics.mean(self.results[metric_name])
 
-        selected_epoch = val_acc.argmax()
-
-        best_train_acc = train_acc[selected_epoch]
-        best_val_acc = val_acc[selected_epoch]
-        best_test_acc = test_acc[selected_epoch]
-
-        best_train_bacc = train_bacc[selected_epoch]
-        best_val_bacc = val_bacc[selected_epoch]
-        best_test_bacc = test_bacc[selected_epoch]
-
-        best_train_f1 = train_f1[selected_epoch]
-        best_val_f1 = val_f1[selected_epoch]
-        best_test_f1 = test_f1[selected_epoch]
-
-
-
-
-        self.epoch_list.append(selected_epoch.item())
-        self.train_accs.append(best_train_acc.item())
-        self.valid_accs.append(best_val_acc.item())
-        self.test_accs.append(best_test_acc.item())
-
-        self.train_baccs.append(best_train_bacc.item())
-        self.valid_baccs.append(best_val_bacc.item())
-        self.test_baccs.append(best_test_bacc.item())
-
-        self.train_f1.append(best_train_f1.item())
-        self.valid_f1.append(best_val_f1.item())
-        self.test_f1.append(best_test_f1.item())
-
-
-        if fold + 1 != self.args.repetitions:
-            self.running_train_accs = []
-            self.running_valid_accs = []
-            self.running_test_accs = []
-
-            self.running_train_baccs = []
-            self.running_valid_baccs = []
-            self.running_test_baccs = []
-
-            self.running_train_f1 = []
-            self.running_valid_f1 = []
-            self.running_test_f1 = []
-
-            self.cnt = 0
-            self.best_val = 0
-
+    def _standard_error(self, metric_name):
+        values = self.results[metric_name]
+        if len(values) == 1:
+            return 0.0
+        return statistics.stdev(values) / (len(values) ** 0.5)
 
     def summary(self):
-        if len(self.train_accs) == 1:
-            train_acc_mean = self.train_accs[0]
-            val_acc_mean = self.valid_accs[0]
-            test_acc_mean = self.test_accs[0]
+        train_acc = self._mean("train_acc")
+        val_acc = self._mean("val_acc")
+        test_acc = self._mean("test_acc")
+        val_f1 = self._mean("val_f1")
+        test_f1 = self._mean("test_f1")
+        test_bacc = self._mean("test_bacc")
 
-            val_f1_mean = self.valid_f1[0]
-            test_f1_mean = self.test_f1[0]
-            test_bacc_mean = self.test_baccs[0]
+        acc_error = self._standard_error("test_acc")
+        bacc_error = self._standard_error("test_bacc")
+        f1_error = self._standard_error("test_f1")
 
-            acc_CI = 0
-            bacc_CI = 0
-            f1_CI = 0
-
-        else:
-            train_acc_mean = statistics.mean(self.train_accs)
-            val_acc_mean = statistics.mean(self.valid_accs)
-            test_acc_mean = statistics.mean(self.test_accs)
-
-            val_f1_mean = statistics.mean(self.valid_f1)
-            test_f1_mean = statistics.mean(self.test_f1)
-            test_bacc_mean =statistics.mean(self.test_baccs)
-
-            acc_CI = (statistics.stdev(self.test_accs) / (self.args.repetitions ** (1 / 2)))
-            bacc_CI = (statistics.stdev(self.test_baccs) / (self.args.repetitions ** (1 / 2)))
-            f1_CI = (statistics.stdev(self.test_f1) / (self.args.repetitions ** (1 / 2)))
-
-        log= "** | test acc : {:.2f} +- {:.2f} | test bacc : {:.2f} +- {:.2f} | test f1 : {:.2f} +- {:.2f} |val acc: {:.2f} |val f1: {:.2f} |train acc: {:.2f} | **\n".format(
-            test_acc_mean, acc_CI, test_bacc_mean,bacc_CI,test_f1_mean,f1_CI,val_acc_mean,val_f1_mean, train_acc_mean)
-        log_dict = {"test_acc_mean": test_acc_mean,
-                    "test_acc_std": acc_CI,
-                    "test_bacc_mean": test_bacc_mean,
-                    "test_bacc_std": bacc_CI,
-                    "test_f1_mean": test_f1_mean,
-                    "test_f1_std": f1_CI,
-                    "val_acc": val_acc_mean,
-                    "val_f1": val_f1_mean,
-                    "train_acc": train_acc_mean,
-                    "log_txt": log}
-        return log_dict
-
-
-
+        log = (
+            "** | test acc: {:.2f} +- {:.2f} "
+            "| test bacc: {:.2f} +- {:.2f} "
+            "| test f1: {:.2f} +- {:.2f} "
+            "| val acc: {:.2f} | val f1: {:.2f} "
+            "| train acc: {:.2f} | **\n"
+        ).format(
+            test_acc,
+            acc_error,
+            test_bacc,
+            bacc_error,
+            test_f1,
+            f1_error,
+            val_acc,
+            val_f1,
+            train_acc,
+        )
+        return {
+            "test_acc_mean": test_acc,
+            "test_acc_std": acc_error,
+            "test_bacc_mean": test_bacc,
+            "test_bacc_std": bacc_error,
+            "test_f1_mean": test_f1,
+            "test_f1_std": f1_error,
+            "val_acc": val_acc,
+            "val_f1": val_f1,
+            "train_acc": train_acc,
+            "log_txt": log,
+        }
 
 
+class RVGNN_Trainer(BaseTrainer):
+    """Train and evaluate ReVar over repeated data splits."""
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-class RVGNN_Trainer(Base_Trainer):
     def __init__(self, args):
         super().__init__(args)
-        self.transform1 = get_graph_drop_transform(drop_edge_p=args.de_1, drop_feat_p=args.df_1)
-        self.transform2 = get_graph_drop_transform(drop_edge_p=args.de_2, drop_feat_p=args.df_2)
-
-        self.args = args
+        self.transform1 = get_graph_drop_transform(
+            drop_edge_p=args.de_1,
+            drop_feat_p=args.df_1,
+        )
+        self.transform2 = get_graph_drop_transform(
+            drop_edge_p=args.de_2,
+            drop_feat_p=args.df_2,
+        )
 
     def _init_model(self):
+        self.model = RVGNN(
+            self.encoder,
+            self.classifier,
+            self.unique_labels,
+            self.args.tau,
+            self.args.thres,
+            device=self.args.device,
+        ).to(self.device)
+        self.optimizer = Adam(
+            self.model.parameters(),
+            lr=self.args.lr,
+            weight_decay=self.args.decay,
+        )
 
-        self.model = RVGNN(self.encoder, self.classifier, self.unique_labels, self.args.tau, self.args.thres, device=self.args.device).to(self.device)
+    @staticmethod
+    def _squeeze_masks(data):
+        data.train_mask = data.train_mask.squeeze(1)
+        data.val_mask = data.val_mask.squeeze(1)
+        data.test_mask = data.test_mask.squeeze(1)
 
-        self.optimizer = Adam(self.model.parameters(), lr=self.args.lr, weight_decay=self.args.decay)
+    def _load_planetoid(self):
+        data = Planetoid(
+            self.path,
+            self.args.dataset,
+            transform=T.NormalizeFeatures(),
+            split="public",
+        )[0]
+        data.imb_ratio = self.args.imb_ratio
 
+        imbalance_handler = Imbalance_(
+            self.args.dataset,
+            data,
+            self.args.imb_ratio,
+        )
+        data.train_mask = imbalance_handler.split_semi_dataset()
+
+        class_counts, num_classes = more_information(data)
+        (
+            self.class_num_list,
+            data.train_mask,
+            self.idx_info,
+            self.train_node_mask,
+            train_edge_mask,
+        ) = make_longtailed_data_remove(
+            data.edge_index,
+            data.y,
+            class_counts,
+            num_classes,
+            self.args.imb_ratio,
+            data.train_mask,
+        )
+        data.edge_index = data.edge_index[:, train_edge_mask]
+        return data
+
+    def _load_computers_semi(self):
+        data = Amazon(self.path, "Computers")[0]
+        data.imb_ratio = self.args.imb_ratio
+        data.train_mask, data.val_mask, data.test_mask = data_mask(data)
+        self._squeeze_masks(data)
+        data.train_mask = Imbalance(
+            "Computers",
+            data,
+            self.args.imb_ratio,
+        ).split_semi_dataset()
+        return data
+
+    def _load_computers_random(self):
+        data = Amazon(self.path, "Computers")[0]
+        (
+            data.train_mask,
+            data.val_mask,
+            data.test_mask,
+        ) = data_mask_computersrandom(data)
+        self._squeeze_masks(data)
+        return data
+
+    def _load_cs_random(self):
+        data = Coauthor(self.path, "CS")[0]
+        (
+            data.train_mask,
+            data.val_mask,
+            data.test_mask,
+        ) = data_mask_csrandom(data)
+        self._squeeze_masks(data)
+        return data
 
     def _init_dataset(self):
-        if self.args.dataset == 'Cora' or self.args.dataset == 'CiteSeer' or self.args.dataset == 'PubMed':
-            self.data = \
-                Planetoid(self.path, self.args.dataset, transform=T.NormalizeFeatures(), split='public',
-                          )[0].to(
-                    self.device)
-            self.data.imb_ratio = self.args.imb_ratio
-            self.imbalance_handler =  Imbalance_(self.args.dataset, self.data, self.args.imb_ratio)
-            self.data.train_mask =self.imbalance_handler.split_semi_dataset()
-            self.data.train_mask = self.data.train_mask.to(self.device)
-            self.n_data, self.n_cls = more_information(self.data)
-            self.class_num_list, self.data.train_mask, self.idx_info, self.train_node_mask, self.train_edge_mask = make_longtailed_data_remove(self.data.edge_index,self.data.y,self.n_data,self.n_cls,self.args.imb_ratio,self.data.train_mask)
-            self.data.edge_index = self.data.edge_index[:,self.train_edge_mask]
+        if self.args.dataset in PLANETOID_DATASETS:
+            data = self._load_planetoid()
+        elif self.args.dataset == "Computers-semi":
+            data = self._load_computers_semi()
+        elif self.args.dataset == "Computers-random":
+            data = self._load_computers_random()
+        elif self.args.dataset == "CS-random":
+            data = self._load_cs_random()
+        else:
+            raise ValueError(f"Unsupported dataset: {self.args.dataset}")
 
+        self.data = data.to(self.device)
+        self.labels = self.data.y
+        self.train_mask = self.data.train_mask
+        self.val_mask = self.data.val_mask
+        self.test_mask = self.data.test_mask
+        self.running_train_mask = self.train_mask
+        self.balanced_train_mask = (
+            self._make_balanced_train_mask()
+            if self.args.balancedmask
+            else self.train_mask
+        )
 
-        elif self.args.dataset == 'Computers-semi' :
-            from torch_geometric.datasets import Amazon
-            self.data = Amazon(self.path, self.args.dataset)[0]
-            self.data.imb_ratio = self.args.imb_ratio
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = data_mask(self.data)
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = torch.squeeze(self.data.train_mask, 1), \
-                                                             torch.squeeze(self.data.val_mask, 1), \
-                                                             torch.squeeze(self.data.test_mask, 1)
-            self.data.train_mask = Imbalance(self.args.dataset, self.data, self.args.imb_ratio).split_semi_dataset()
-            self.data = self.data.to(self.device)
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = self.data.train_mask.to(self.device), \
-                                                                            self.data.val_mask.to(self.device), \
-                                                                           self.data.test_mask.to(self.device)
-        elif self.args.dataset == 'Computers-random' :
-            from torch_geometric.datasets import Amazon
-            self.data = Amazon(self.path, self.args.dataset)[0]
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = data_mask_computersrandom(self.data)
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = torch.squeeze(self.data.train_mask, 1), \
-                                                             torch.squeeze(self.data.val_mask, 1), \
-                                                             torch.squeeze(self.data.test_mask, 1)
-            self.data = self.data.to(self.device)
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = self.data.train_mask.to(self.device), \
-                                                                            self.data.val_mask.to(self.device), \
-                                                                           self.data.test_mask.to(self.device)
+    def _make_balanced_train_mask(self):
+        class_indices = [
+            ((self.labels == class_index) & self.train_mask)
+            .nonzero(as_tuple=False)
+            .view(-1)
+            for class_index in range(int(self.labels.max()) + 1)
+        ]
+        samples_per_class = min(map(len, class_indices))
+        balanced_mask = torch.zeros_like(self.train_mask)
 
-        elif self.args.dataset == 'CS-random' :
-            from torch_geometric.datasets import Coauthor
-            self.data = Coauthor(self.path, self.args.dataset)[0]
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = data_mask_csrandom(self.data)
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = torch.squeeze(self.data.train_mask, 1), \
-                                                             torch.squeeze(self.data.val_mask, 1), \
-                                                             torch.squeeze(self.data.test_mask, 1)
-            self.data = self.data.to(self.device)
-            self.data.train_mask, self.data.val_mask, self.data.test_mask = self.data.train_mask.to(self.device), \
-                                                                            self.data.val_mask.to(self.device), \
-                                                                            self.data.test_mask.to(self.device)
+        for indices in class_indices:
+            permutation = torch.randperm(
+                len(indices),
+                device=indices.device,
+            )
+            balanced_mask[indices[permutation[:samples_per_class]]] = True
+        return balanced_mask
 
+    def _consistency_loss(
+        self,
+        anchor_representation,
+        positive_representation,
+        support_indices,
+        support_labels,
+    ):
+        snn_mask = (
+            self.balanced_train_mask
+            if self.args.balancedmask
+            else self.running_train_mask
+        )
+
+        if self.args.classcenter:
+            (
+                anchor_supports,
+                positive_supports,
+                class_labels,
+            ) = classcenter(
+                self.num_classes,
+                anchor_representation,
+                positive_representation,
+                self.labels,
+                self.train_mask,
+                self.device,
+            )
+        else:
+            anchor_supports = anchor_representation[support_indices]
+            positive_supports = positive_representation[support_indices]
+            class_labels = support_labels
+
+        return self.model.loss(
+            anchor_representation,
+            positive_representation,
+            anchor_supports,
+            positive_supports,
+            class_labels,
+            self.labels,
+            snn_mask,
+        )
+
+    def _supervised_loss(self, anchor, positive):
+        anchor_logits, _ = self.model.cls(anchor)
+        positive_logits, _ = self.model.cls(positive)
+        anchor_loss = F.cross_entropy(
+            anchor_logits[self.running_train_mask],
+            self.labels[self.running_train_mask],
+        )
+        positive_loss = F.cross_entropy(
+            positive_logits[self.running_train_mask],
+            self.labels[self.running_train_mask],
+        )
+        return (anchor_loss + positive_loss) / 2
+
+    def _representation_loss(
+        self,
+        anchor_representation,
+        positive_representation,
+    ):
+        if self.args.supervised:
+            return supconloss2(
+                anchor_representation,
+                positive_representation,
+                self.running_train_mask,
+                self.labels,
+                self.num_classes,
+            )
+        return 2 - 2 * F.cosine_similarity(
+            anchor_representation,
+            positive_representation,
+            dim=-1,
+        ).mean()
 
     def train(self):
-        
         for fold in range(self.args.repetitions):
-
             set_random_seeds(fold)
-
             self._init_dataset()
 
-            self.Sampler = Sampler(self.args, self.data, self.labels, self.running_train_mask)
-
+            sampler = Sampler(
+                self.args,
+                self.data,
+                self.labels,
+                self.running_train_mask,
+            )
             input_size = self.data.x.size(1)
-
-            rep_size = self.hidden_layers[-1]
-
-            self.unique_labels = self.data.y.unique()
-
+            representation_size = self.hidden_layers[-1]
+            self.unique_labels = self.labels.unique()
             self.num_classes = len(self.unique_labels)
-
-            self.encoder = GNN([input_size] + self.hidden_layers, args=self.args)
-
-            self.classifier = Classifier(rep_size, self.num_classes)
-
+            self.encoder = GNN(
+                [input_size] + self.hidden_layers,
+                args=self.args,
+            )
+            self.classifier = Classifier(
+                representation_size,
+                self.num_classes,
+            )
             self._init_model()
 
-            for epoch in range(1, self.args.epochs+1):
-
-
+            for epoch in range(1, self.args.epochs + 1):
                 self.model.train()
-
                 self.optimizer.zero_grad()
 
                 anchor = self.transform1(self.data)
                 positive = self.transform2(self.data)
+                support_labels, support_indices, _ = sampler.sample()
+                support_indices = torch.as_tensor(
+                    support_indices,
+                    device=self.device,
+                )
 
+                anchor_representation = self.model(anchor)
+                positive_representation = self.model(positive)
 
-                label_matrix, support_index, self.batch_size = self.Sampler.sample()
-
-                anchor_rep = self.model(anchor)
-
-
-                pos_rep = self.model(positive)
-
-
-                anchor_support_rep = anchor_rep[support_index]
-
-
-                pos_support_rep = pos_rep[support_index]
-
-                anchor_centroid, pos_centroid, matrix = classcenter(self.num_classes, anchor_rep, pos_rep, self.labels,self.train_mask, self.device)
-
-                if self.args.balancedmask:
-
-                    snn_mask = 0
-
-                else:
-
-                    snn_mask = self.running_train_mask
-
-                if self.args.classcenter:
-
-                    consistency_loss = self.model.loss(anchor_rep, pos_rep, anchor_centroid, pos_centroid, matrix, self.data.y, snn_mask)
-
-                else:
-
-                    consistency_loss = self.model.loss(anchor_rep, pos_rep, anchor_support_rep, pos_support_rep,label_matrix, self.data.y, snn_mask)
-
-
-                sup_loss = 0.
-
-                logits, _ = self.model.cls(anchor)
-
-                sup_loss += F.cross_entropy(logits[self.running_train_mask], self.labels[self.running_train_mask])
-                logits, _ = self.model.cls(positive)
-                sup_loss += F.cross_entropy(logits[self.running_train_mask], self.labels[self.running_train_mask])
-                sup_loss /= 2
-                # unsupervised loss
-                if self.args.supervised:
-                    # unsup_loss = supconloss(anchor_rep, pos_rep,self.running_train_mask,self.labels,self.num_classes)
-                    unsup_loss = supconloss2(anchor_rep, pos_rep, self.running_train_mask, self.labels, self.num_classes)
-                else:
-
-                    unsup_loss = 2 - 2* F.cosine_similarity(anchor_rep, pos_rep, dim=-1).mean()
-                loss = sup_loss + self.args.lam*consistency_loss + self.args.lam2 * unsup_loss
+                consistency_loss = self._consistency_loss(
+                    anchor_representation,
+                    positive_representation,
+                    support_indices,
+                    support_labels,
+                )
+                supervised_loss = self._supervised_loss(anchor, positive)
+                representation_loss = self._representation_loss(
+                    anchor_representation,
+                    positive_representation,
+                )
+                loss = (
+                    supervised_loss
+                    + self.args.lam * consistency_loss
+                    + self.args.lam2 * representation_loss
+                )
                 loss.backward()
                 self.optimizer.step()
 
-                
-                #
-                st = '[Fold : {}][Epoch {}/{}] Consistency_Loss: {:.4f} | Sup_loss : {:.4f} | Unsup_loss : {:.4f} | Total_loss : {:.4f}'.format(
-                        fold+1, epoch, self.args.epochs, consistency_loss.item(), sup_loss.item(), unsup_loss.item(), loss.item())
-                
-                # evaluation
-                self.evaluate(self.data, st, epoch)
-                #
-                if self.cnt == self.args.patience:
-                    # print("early stopping!")
+                status = (
+                    f"[Fold: {fold + 1}][Epoch {epoch}/{self.args.epochs}] "
+                    f"Consistency_Loss: {consistency_loss.item():.4f} "
+                    f"| Sup_loss: {supervised_loss.item():.4f} "
+                    f"| Unsup_loss: {representation_loss.item():.4f} "
+                    f"| Total_loss: {loss.item():.4f} "
+                )
+                self.evaluate(self.data, status, epoch)
+
+                if self.epochs_without_improvement >= self.args.patience:
                     break
 
             self.save_results(fold)
-            
+
         return self.summary()
 
+
+Base_Trainer = BaseTrainer

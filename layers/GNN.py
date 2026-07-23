@@ -1,38 +1,81 @@
-import torch
-from torch_geometric.nn import BatchNorm, GCNConv, LayerNorm, SAGEConv, Sequential, APPNP,GATConv,SAGEConv,SGConv,ChebConv
-import torch.nn as nn
-import torch.nn.functional as F
-from src.argument import parse_args
+from torch import nn
+from torch_geometric.nn import (
+    BatchNorm,
+    ChebConv,
+    GATConv,
+    GCNConv,
+    SAGEConv,
+    SGConv,
+    Sequential,
+)
+
 
 class GNN(nn.Module):
-    def __init__(self, layer_sizes, batchnorm_mm=0.99, args=None):
+    """Configurable GNN encoder used by ReVar."""
+
+    def __init__(self, layer_sizes, batchnorm_momentum=0.99, args=None):
         super().__init__()
+        self.input_size = layer_sizes[0]
+        self.representation_size = layer_sizes[-1]
+        self.model = Sequential(
+            "x, edge_index",
+            self._build_layers(layer_sizes, batchnorm_momentum, args),
+        )
 
-        self.input_size, self.representation_size = layer_sizes[0], layer_sizes[-1]
+    @staticmethod
+    def _build_layers(layer_sizes, batchnorm_momentum, args):
+        if args.net == "SGC":
+            output_dim = layer_sizes[-1]
+            return [
+                (
+                    SGConv(
+                        layer_sizes[0],
+                        output_dim,
+                        K=len(layer_sizes) - 1,
+                        cached=True,
+                    ),
+                    "x, edge_index -> x",
+                ),
+                BatchNorm(output_dim, momentum=batchnorm_momentum),
+                nn.PReLU(),
+            ]
+
         layers = []
-        if args.net == 'SGC':
-            in_dim, out_dim = self.input_size, self.representation_size
-            layers.append((SGConv(in_dim, out_dim, K=int(len(layer_sizes) - 1), cached=True), 'x, edge_index -> x'), )
-            layers.append(BatchNorm(out_dim, momentum=batchnorm_mm))
-            layers.append(nn.PReLU())
-        else:
-            for in_dim, out_dim in zip(layer_sizes[:-1], layer_sizes[1:]):
-                # layers.append( (nn.Dropout(drop_rate), 'x -> x'), )
-                if args.net == 'GCN' :
-                    layers.append((GCNConv(in_dim, out_dim), 'x, edge_index -> x'), )
-                elif args.net == 'GAT' :
-                    layers.append((GATConv(in_dim, out_dim // args.n_head, heads=args.n_head), 'x, edge_index -> x'), )
-                elif args.net == 'SAGE':
-                    layers.append((SAGEConv(in_dim, out_dim), 'x, edge_index -> x'), )
-                elif args.net == 'CHEB':
-                    layers.append((ChebConv(in_dim, out_dim,args.chebgcn_para), 'x, edge_index -> x'), )
+        for input_dim, output_dim in zip(layer_sizes[:-1], layer_sizes[1:]):
+            convolution = GNN._make_convolution(
+                args,
+                input_dim,
+                output_dim,
+            )
+            layers.extend(
+                [
+                    (convolution, "x, edge_index -> x"),
+                    BatchNorm(output_dim, momentum=batchnorm_momentum),
+                    nn.PReLU(),
+                ]
+            )
+        return layers
 
-                layers.append(BatchNorm(out_dim, momentum=batchnorm_mm))
-
-                layers.append(nn.PReLU())
-
-        self.model = Sequential('x, edge_index', layers)
-
+    @staticmethod
+    def _make_convolution(args, input_dim, output_dim):
+        if args.net == "GCN":
+            return GCNConv(input_dim, output_dim)
+        if args.net == "GAT":
+            if output_dim % args.n_head:
+                raise ValueError(
+                    f"Output dimension {output_dim} must be divisible by "
+                    f"the number of GAT heads ({args.n_head})."
+                )
+            return GATConv(
+                input_dim,
+                output_dim // args.n_head,
+                heads=args.n_head,
+            )
+        if args.net == "SAGE":
+            return SAGEConv(input_dim, output_dim)
+        if args.net == "CHEB":
+            return ChebConv(input_dim, output_dim, args.chebgcn_para)
+        raise ValueError(f"Unsupported GNN encoder: {args.net}")
 
     def forward(self, data):
         return self.model(data.x, data.edge_index)

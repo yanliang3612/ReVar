@@ -1,20 +1,25 @@
 import torch
 
 
-def classcenter(num_classes,anchor_rep,pos_rep,labels,train_mask,device):
-    anchor_centroid_list = []
-    pos_centroid_list = []
-    for m in range(num_classes):
-        m_mask = torch.logical_and(labels == m, train_mask)
-        m_anchor_rep = anchor_rep[m_mask]
-        m_pos_rep = pos_rep[m_mask]
-        m_anchor_centroid = m_anchor_rep.mean(0)
-        m_pos_centroid = m_pos_rep.mean(0)
-        anchor_centroid_list.append(m_anchor_centroid)
-        pos_centroid_list.append(m_pos_centroid)
-    anchor_centroid = torch.stack(anchor_centroid_list).to(device)
-    pos_centroid = torch.stack(pos_centroid_list).to(device)
-    matrix = torch.eye(num_classes).to(device)
+def classcenter(
+    num_classes,
+    anchor_representation,
+    positive_representation,
+    labels,
+    train_mask,
+    device,
+):
+    """Compute one support centroid per class for both augmented views."""
+    anchor_centroids = []
+    positive_centroids = []
 
-    return anchor_centroid,pos_centroid,matrix
+    for class_index in range(num_classes):
+        class_mask = torch.logical_and(labels == class_index, train_mask)
+        anchor_centroids.append(anchor_representation[class_mask].mean(dim=0))
+        positive_centroids.append(positive_representation[class_mask].mean(dim=0))
 
+    return (
+        torch.stack(anchor_centroids).to(device),
+        torch.stack(positive_centroids).to(device),
+        torch.eye(num_classes, device=device),
+    )

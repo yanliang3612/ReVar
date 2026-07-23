@@ -1,85 +1,50 @@
-import torch
-import numpy as np
 from collections import defaultdict
 
-
-
-
-
-def set_batch_size(keepdict):
-
-    num_sample = [len(v) for v in keepdict.values()]
-    batch_size = min(num_sample)
-
-    return batch_size
-
-
+import numpy as np
+import torch
 
 
 def make_label_dict(targets, mask):
+    """Map each class label to its labeled node indices."""
     label_dict = defaultdict(list)
-    #
-    for idx in range(len(mask)):
-        #
-        if mask[idx].item():
-            #
-            label_dict[f'{targets[idx].item()}'].append(idx)
-
+    for index in mask.nonzero(as_tuple=False).view(-1).tolist():
+        label_dict[str(targets[index].item())].append(index)
     return label_dict
 
 
-
 def make_labels_matrix(batch_size, num_classes, device):
-
-    total = batch_size*num_classes
-    label_matrix = torch.zeros(total, num_classes).to(device)
-    #
-    for i in range(num_classes):
-        label_matrix[i*batch_size : (i+1)*batch_size][:, i] = 1. 
-    #
-    return label_matrix
+    """Create balanced one-hot labels ordered by class."""
+    return torch.eye(num_classes, device=device).repeat_interleave(
+        batch_size,
+        dim=0,
+    )
 
 
+class Sampler:
+    """Sample the same number of labeled support nodes from every class."""
 
-
-
-class Sampler():
     def __init__(self, args, data, labels, mask):
-        self.args=args
-        self.data = data
+        del data
         self.num_classes = len(torch.unique(labels))
-  
-        self.device = torch.device(f'cuda:{self.args.device}' if torch.cuda.is_available() else 'cpu')
-
-        nodes = torch.arange(0,self.data.num_nodes).cuda()
-        self.labeled_node_list = nodes[mask].tolist()
-        #
+        self.device = torch.device(
+            f"cuda:{args.device}" if torch.cuda.is_available() else "cpu"
+        )
         self.label_dict = make_label_dict(labels, mask)
-        #
-        self.batch_size = set_batch_size(self.label_dict)
-        
-        self.label_matrix = make_labels_matrix(self.batch_size, self.num_classes, self.device)
-        
+        self.batch_size = min(map(len, self.label_dict.values()))
+        self.label_matrix = make_labels_matrix(
+            self.batch_size,
+            self.num_classes,
+            self.device,
+        )
 
     def sample(self):
-        
-        samples = []
-
-        for t in range(self.num_classes):
-            t_indices = self.label_dict[f'{t}']
-            try:
-                sample = np.random.choice(t_indices, self.batch_size, replace=False)
-            except:
-                sample = np.random.choice(t_indices, self.batch_size, replace=True)
-            samples.append(sample)
-
-        idx_sample = np.concatenate(samples)
-
-        return self.label_matrix, idx_sample, self.batch_size
-
-    
-
-
-    
-    
-
+        samples = [
+            np.random.choice(
+                self.label_dict[str(class_index)],
+                self.batch_size,
+                replace=False,
+            )
+            for class_index in range(self.num_classes)
+        ]
+        support_indices = np.concatenate(samples)
+        return self.label_matrix, support_indices, self.batch_size
