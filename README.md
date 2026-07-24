@@ -16,7 +16,8 @@
 </p>
 
 <p>
-  Liang Yan, Gengchen Wei, Chen Yang, Shengzhong Zhang, Zengfeng Huang
+  Liang Yan, Gengchen Wei<br>
+  Chen Yang, Shengzhong Zhang, Zengfeng Huang
 </p>
 
 <p>
