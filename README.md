@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="figures/revar_header_logo.png" width="150" alt="ReVar logo">
+
 <h1>Rethinking Semi-Supervised Imbalanced Node Classification from Bias-Variance Decomposition</h1>
 
 <p>
