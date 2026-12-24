@@ -81,7 +81,16 @@ We strictly follow the hyperparameter settings reported in the corresponding pap
 
 ## 4. Training Hyperparameters
 
-The following commands reproduce the reported settings. Boolean options implemented with `store_true` are enabled by including the flag and disabled by omitting it.
+Pass the dataset, encoder and imbalance ratio explicitly to both entry points, for example `--dataset CiteSeer --net GAT --imb_ratio 10`. Class centroids and supervised contrastive learning are enabled by default. Use `--no-classcenter` or `--no-supervised` to disable them.
+
+### Optional data splits
+
+Both options are off by default and apply to `main.py` and `sweep.py`.
+
+- `--skip-long-tail` keeps the first imbalanced training split for Cora, CiteSeer and PubMed. It skips the subsequent removal of low-degree training nodes and their incident edges. At `--imb_ratio 10`, the training sets then contain 86, 66 and 42 nodes, respectively, compared with 54, 45 and 28 by default.
+- `--resample-splits` uses the zero-based repetition index as the PyTorch seed when splitting Computers-semi, Computers-random and CS-random. By default these splits reset the PyTorch seed to 0 on every repetition.
+
+Record these flags with any new results. Run `python -m unittest discover -s tests` to check the split and metric logic on small graphs without downloading datasets.
 
 ### 4.1 CiteSeer-Semi (imbalance ratio = 10)
 

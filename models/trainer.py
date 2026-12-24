@@ -14,6 +14,7 @@ from src.data import (
     data_mask,
     data_mask_computersrandom,
     data_mask_csrandom,
+    get_idx_info,
     make_longtailed_data_remove,
     more_information,
 )
@@ -38,6 +39,7 @@ METRIC_NAMES = (
     "test_f1",
 )
 PLANETOID_DATASETS = {"Cora", "CiteSeer", "PubMed"}
+LOG_INTERVAL = 50
 
 
 class BaseTrainer:
@@ -54,10 +56,13 @@ class BaseTrainer:
         self.path = osp.join(args.datadir, args.dataset)
         self.hidden_layers = [args.dim] * args.layers
 
-        self.best_val = 0.0
-        self.epochs_without_improvement = 0
         self.epoch_list = []
         self.results = {name: [] for name in METRIC_NAMES}
+        self._reset_epoch_tracking()
+
+    def _reset_epoch_tracking(self):
+        self.best_val = 0.0
+        self.epochs_without_improvement = 0
         self.running_results = {name: [] for name in METRIC_NAMES}
 
     def evaluate(self, data, status, epoch=-1):
@@ -82,6 +87,9 @@ class BaseTrainer:
         else:
             self.epochs_without_improvement += 1
 
+        if epoch % LOG_INTERVAL:
+            return
+
         status += (
             "| train_acc: {train_acc:.2f} | valid_acc: {val_acc:.2f} "
             "| test_acc: {test_acc:.2f} "
@@ -90,25 +98,18 @@ class BaseTrainer:
             "| train_f1: {train_f1:.2f} | valid_f1: {val_f1:.2f} "
             "| test_f1: {test_f1:.2f}"
         ).format(**metrics)
-        if epoch % 50 == 0:
-            print(status)
+        print(status)
 
     def save_results(self, fold):
-        selected_epoch = max(
-            range(len(self.running_results["val_acc"])),
-            key=self.running_results["val_acc"].__getitem__,
-        )
+        accuracies = self.running_results["val_acc"]
+        selected_epoch = accuracies.index(max(accuracies))
         self.epoch_list.append(selected_epoch)
 
-        for name in METRIC_NAMES:
-            self.results[name].append(
-                self.running_results[name][selected_epoch]
-            )
+        for name, values in self.running_results.items():
+            self.results[name].append(values[selected_epoch])
 
         if fold + 1 < self.args.repetitions:
-            self.running_results = {name: [] for name in METRIC_NAMES}
-            self.epochs_without_improvement = 0
-            self.best_val = 0.0
+            self._reset_epoch_tracking()
 
     def _mean(self, metric_name):
         return statistics.mean(self.results[metric_name])
@@ -132,21 +133,11 @@ class BaseTrainer:
         f1_error = self._standard_error("test_f1")
 
         log = (
-            "** | test acc: {:.2f} +- {:.2f} "
-            "| test bacc: {:.2f} +- {:.2f} "
-            "| test f1: {:.2f} +- {:.2f} "
-            "| val acc: {:.2f} | val f1: {:.2f} "
-            "| train acc: {:.2f} | **\n"
-        ).format(
-            test_acc,
-            acc_error,
-            test_bacc,
-            bacc_error,
-            test_f1,
-            f1_error,
-            val_acc,
-            val_f1,
-            train_acc,
+            f"** | test acc: {test_acc:.2f} +- {acc_error:.2f} "
+            f"| test bacc: {test_bacc:.2f} +- {bacc_error:.2f} "
+            f"| test f1: {test_f1:.2f} +- {f1_error:.2f} "
+            f"| val acc: {val_acc:.2f} | val f1: {val_f1:.2f} "
+            f"| train acc: {train_acc:.2f} | **\n"
         )
         return {
             "test_acc_mean": test_acc,
@@ -178,6 +169,10 @@ class RVGNN_Trainer(BaseTrainer):
         )
 
     def _init_model(self):
+        self.unique_labels = self.labels.unique()
+        self.num_classes = len(self.unique_labels)
+        self.encoder = GNN([self.data.x.size(1)] + self.hidden_layers, args=self.args)
+        self.classifier = Classifier(self.hidden_layers[-1], self.num_classes)
         self.model = RVGNN(
             self.encoder,
             self.classifier,
@@ -193,10 +188,11 @@ class RVGNN_Trainer(BaseTrainer):
         )
 
     @staticmethod
-    def _squeeze_masks(data):
-        data.train_mask = data.train_mask.squeeze(1)
-        data.val_mask = data.val_mask.squeeze(1)
-        data.test_mask = data.test_mask.squeeze(1)
+    def _apply_split(data, split_fn, seed):
+        masks = split_fn(data, seed=seed)
+        data.train_mask, data.val_mask, data.test_mask = (
+            mask.squeeze(1) for mask in masks
+        )
 
     def _load_planetoid(self):
         data = Planetoid(
@@ -215,6 +211,12 @@ class RVGNN_Trainer(BaseTrainer):
         data.train_mask = imbalance_handler.split_semi_dataset()
 
         class_counts, num_classes = more_information(data)
+        if getattr(self.args, "skip_long_tail", False):
+            self.class_num_list = class_counts
+            self.idx_info = get_idx_info(data.y, num_classes, data.train_mask)
+            self.train_node_mask = torch.ones_like(data.train_mask)
+            return data
+
         (
             self.class_num_list,
             data.train_mask,
@@ -232,56 +234,32 @@ class RVGNN_Trainer(BaseTrainer):
         data.edge_index = data.edge_index[:, train_edge_mask]
         return data
 
-    def _load_computers_semi(self):
-        data = Amazon(self.path, "Computers")[0]
-        data.imb_ratio = self.args.imb_ratio
-        data.train_mask, data.val_mask, data.test_mask = data_mask(data)
-        self._squeeze_masks(data)
-        data.train_mask = Imbalance(
-            "Computers",
-            data,
-            self.args.imb_ratio,
-        ).split_semi_dataset()
-        return data
-
-    def _load_computers_random(self):
-        data = Amazon(self.path, "Computers")[0]
-        (
-            data.train_mask,
-            data.val_mask,
-            data.test_mask,
-        ) = data_mask_computersrandom(data)
-        self._squeeze_masks(data)
-        return data
-
-    def _load_cs_random(self):
-        data = Coauthor(self.path, "CS")[0]
-        (
-            data.train_mask,
-            data.val_mask,
-            data.test_mask,
-        ) = data_mask_csrandom(data)
-        self._squeeze_masks(data)
-        return data
-
-    def _init_dataset(self):
-        if self.args.dataset in PLANETOID_DATASETS:
+    def _init_dataset(self, fold=0):
+        dataset = self.args.dataset
+        split_seed = fold if getattr(self.args, "resample_splits", False) else 0
+        if dataset in PLANETOID_DATASETS:
             data = self._load_planetoid()
-        elif self.args.dataset == "Computers-semi":
-            data = self._load_computers_semi()
-        elif self.args.dataset == "Computers-random":
-            data = self._load_computers_random()
-        elif self.args.dataset == "CS-random":
-            data = self._load_cs_random()
+        elif dataset == "Computers-semi":
+            data = Amazon(self.path, "Computers")[0]
+            data.imb_ratio = self.args.imb_ratio
+            self._apply_split(data, data_mask, split_seed)
+            data.train_mask = Imbalance(
+                "Computers", data, self.args.imb_ratio
+            ).split_semi_dataset()
+        elif dataset == "Computers-random":
+            data = Amazon(self.path, "Computers")[0]
+            self._apply_split(data, data_mask_computersrandom, split_seed)
+        elif dataset == "CS-random":
+            data = Coauthor(self.path, "CS")[0]
+            self._apply_split(data, data_mask_csrandom, split_seed)
         else:
-            raise ValueError(f"Unsupported dataset: {self.args.dataset}")
+            raise ValueError(f"Unsupported dataset: {dataset}")
 
         self.data = data.to(self.device)
         self.labels = self.data.y
         self.train_mask = self.data.train_mask
         self.val_mask = self.data.val_mask
         self.test_mask = self.data.test_mask
-        self.running_train_mask = self.train_mask
         self.balanced_train_mask = (
             self._make_balanced_train_mask()
             if self.args.balancedmask
@@ -289,12 +267,9 @@ class RVGNN_Trainer(BaseTrainer):
         )
 
     def _make_balanced_train_mask(self):
-        class_indices = [
-            ((self.labels == class_index) & self.train_mask)
-            .nonzero(as_tuple=False)
-            .view(-1)
-            for class_index in range(int(self.labels.max()) + 1)
-        ]
+        class_indices = get_idx_info(
+            self.labels, int(self.labels.max()) + 1, self.train_mask
+        )
         samples_per_class = min(map(len, class_indices))
         balanced_mask = torch.zeros_like(self.train_mask)
 
@@ -310,15 +285,8 @@ class RVGNN_Trainer(BaseTrainer):
         self,
         anchor_representation,
         positive_representation,
-        support_indices,
-        support_labels,
+        sampler,
     ):
-        snn_mask = (
-            self.balanced_train_mask
-            if self.args.balancedmask
-            else self.running_train_mask
-        )
-
         if self.args.classcenter:
             (
                 anchor_supports,
@@ -333,9 +301,10 @@ class RVGNN_Trainer(BaseTrainer):
                 self.device,
             )
         else:
+            class_labels, support_indices, _ = sampler.sample()
+            support_indices = torch.as_tensor(support_indices, device=self.device)
             anchor_supports = anchor_representation[support_indices]
             positive_supports = positive_representation[support_indices]
-            class_labels = support_labels
 
         return self.model.loss(
             anchor_representation,
@@ -344,19 +313,19 @@ class RVGNN_Trainer(BaseTrainer):
             positive_supports,
             class_labels,
             self.labels,
-            snn_mask,
+            self.balanced_train_mask,
         )
 
     def _supervised_loss(self, anchor, positive):
         anchor_logits, _ = self.model.cls(anchor)
         positive_logits, _ = self.model.cls(positive)
         anchor_loss = F.cross_entropy(
-            anchor_logits[self.running_train_mask],
-            self.labels[self.running_train_mask],
+            anchor_logits[self.train_mask],
+            self.labels[self.train_mask],
         )
         positive_loss = F.cross_entropy(
-            positive_logits[self.running_train_mask],
-            self.labels[self.running_train_mask],
+            positive_logits[self.train_mask],
+            self.labels[self.train_mask],
         )
         return (anchor_loss + positive_loss) / 2
 
@@ -369,82 +338,63 @@ class RVGNN_Trainer(BaseTrainer):
             return supconloss2(
                 anchor_representation,
                 positive_representation,
-                self.running_train_mask,
+                self.train_mask,
                 self.labels,
                 self.num_classes,
             )
-        return 2 - 2 * F.cosine_similarity(
-            anchor_representation,
-            positive_representation,
-            dim=-1,
-        ).mean()
+        similarity = F.cosine_similarity(
+            anchor_representation, positive_representation, dim=-1
+        )
+        return 2 - 2 * similarity.mean()
+
+    def _train_epoch(self, sampler):
+        self.model.train()
+        self.optimizer.zero_grad()
+
+        anchor = self.transform1(self.data)
+        positive = self.transform2(self.data)
+        anchor_representation = self.model(anchor)
+        positive_representation = self.model(positive)
+
+        consistency_loss = self._consistency_loss(
+            anchor_representation, positive_representation, sampler
+        )
+        supervised_loss = self._supervised_loss(anchor, positive)
+        representation_loss = self._representation_loss(
+            anchor_representation, positive_representation
+        )
+        loss = (
+            supervised_loss
+            + self.args.lam * consistency_loss
+            + self.args.lam2 * representation_loss
+        )
+        loss.backward()
+        self.optimizer.step()
+        return consistency_loss, supervised_loss, representation_loss, loss
 
     def train(self):
         for fold in range(self.args.repetitions):
             set_random_seeds(fold)
-            self._init_dataset()
+            self._init_dataset(fold)
+            sampler = None
+            if not self.args.classcenter:
+                sampler = Sampler(self.args, self.data, self.labels, self.train_mask)
 
-            sampler = Sampler(
-                self.args,
-                self.data,
-                self.labels,
-                self.running_train_mask,
-            )
-            input_size = self.data.x.size(1)
-            representation_size = self.hidden_layers[-1]
-            self.unique_labels = self.labels.unique()
-            self.num_classes = len(self.unique_labels)
-            self.encoder = GNN(
-                [input_size] + self.hidden_layers,
-                args=self.args,
-            )
-            self.classifier = Classifier(
-                representation_size,
-                self.num_classes,
-            )
             self._init_model()
 
             for epoch in range(1, self.args.epochs + 1):
-                self.model.train()
-                self.optimizer.zero_grad()
-
-                anchor = self.transform1(self.data)
-                positive = self.transform2(self.data)
-                support_labels, support_indices, _ = sampler.sample()
-                support_indices = torch.as_tensor(
-                    support_indices,
-                    device=self.device,
+                consistency, supervised, representation, loss = self._train_epoch(
+                    sampler
                 )
-
-                anchor_representation = self.model(anchor)
-                positive_representation = self.model(positive)
-
-                consistency_loss = self._consistency_loss(
-                    anchor_representation,
-                    positive_representation,
-                    support_indices,
-                    support_labels,
-                )
-                supervised_loss = self._supervised_loss(anchor, positive)
-                representation_loss = self._representation_loss(
-                    anchor_representation,
-                    positive_representation,
-                )
-                loss = (
-                    supervised_loss
-                    + self.args.lam * consistency_loss
-                    + self.args.lam2 * representation_loss
-                )
-                loss.backward()
-                self.optimizer.step()
-
-                status = (
-                    f"[Fold: {fold + 1}][Epoch {epoch}/{self.args.epochs}] "
-                    f"Consistency_Loss: {consistency_loss.item():.4f} "
-                    f"| Sup_loss: {supervised_loss.item():.4f} "
-                    f"| Unsup_loss: {representation_loss.item():.4f} "
-                    f"| Total_loss: {loss.item():.4f} "
-                )
+                status = ""
+                if epoch % LOG_INTERVAL == 0:
+                    status = (
+                        f"[Fold: {fold + 1}][Epoch {epoch}/{self.args.epochs}] "
+                        f"Consistency_Loss: {consistency.item():.4f} "
+                        f"| Sup_loss: {supervised.item():.4f} "
+                        f"| Unsup_loss: {representation.item():.4f} "
+                        f"| Total_loss: {loss.item():.4f} "
+                    )
                 self.evaluate(self.data, status, epoch)
 
                 if self.epochs_without_improvement >= self.args.patience:

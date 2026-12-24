@@ -39,10 +39,7 @@ def _build_parser(sweep=False):
     data.add_argument(
         "--dataset",
         default=defaults["dataset"],
-        help=(
-            "Cora, CiteSeer, PubMed, Computers-semi, "
-            "Computers-random, or CS-random"
-        ),
+        help=("Cora, CiteSeer, PubMed, Computers-semi, Computers-random, or CS-random"),
     )
     data.add_argument("--repetitions", type=int, default=5)
     data.add_argument(
@@ -50,6 +47,17 @@ def _build_parser(sweep=False):
         type=float,
         default=defaults["imb_ratio"],
         help="Class imbalance ratio.",
+    )
+
+    data.add_argument(
+        "--skip-long-tail",
+        action="store_true",
+        help="Keep the initial Cora, CiteSeer or PubMed class split and all graph edges.",
+    )
+    data.add_argument(
+        "--resample-splits",
+        action="store_true",
+        help="Use each repetition's seed for Computers and CS splits (default seed 0).",
     )
 
     encoder = parser.add_argument_group("encoder")

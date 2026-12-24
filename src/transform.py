@@ -2,7 +2,7 @@ import copy
 
 import torch
 from torch_geometric.transforms import Compose
-from torch_geometric.utils.dropout import dropout_adj
+from torch_geometric.utils import dropout_edge
 
 
 class DropFeatures:
@@ -14,12 +14,8 @@ class DropFeatures:
         self.p = p
 
     def __call__(self, data):
-        drop_mask = torch.empty(
-            (data.x.size(1),),
-            dtype=torch.float32,
-            device=data.x.device,
-        ).uniform_(0, 1) < self.p
-        data.x[:, drop_mask] = 0
+        draws = torch.rand(data.x.size(1), dtype=torch.float32, device=data.x.device)
+        data.x[:, draws < self.p] = 0
         return data
 
     def __repr__(self):
@@ -36,15 +32,13 @@ class DropEdges:
         self.force_undirected = force_undirected
 
     def __call__(self, data):
-        edge_attributes = data.edge_attr if "edge_attr" in data else None
-        data.edge_index, edge_attributes = dropout_adj(
+        data.edge_index, kept = dropout_edge(
             data.edge_index,
-            edge_attributes,
             p=self.p,
             force_undirected=self.force_undirected,
         )
-        if edge_attributes is not None:
-            data.edge_attr = edge_attributes
+        if data.edge_attr is not None:
+            data.edge_attr = data.edge_attr[kept]
         return data
 
     def __repr__(self):

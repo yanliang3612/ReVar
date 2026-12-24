@@ -1,140 +1,16 @@
-import os.path as osp
-from typing import Callable, List, Optional, Tuple
+from typing import Tuple
 
 import numpy as np
 import torch
 from torch import Tensor
-from torch_geometric.data import InMemoryDataset, download_url
-from torch_geometric.io import read_planetoid_data
-from torch_scatter import scatter_add
+from torch_geometric.datasets import (
+    Planetoid as Planetoid,
+)  # Preserve src.data.Planetoid.
 
 
-class Planetoid(InMemoryDataset):
-    """Local copy of the PyG Planetoid loader used by the original code."""
-
-    url = "https://github.com/kimiyoung/planetoid/raw/master/data"
-    geom_gcn_url = (
-        "https://raw.githubusercontent.com/graphdml-uiuc-jlu/geom-gcn/master"
-    )
-
-    def __init__(
-        self,
-        root: str,
-        name: str,
-        split: str = "public",
-        num_train_per_class: int = 20,
-        num_val: int = 500,
-        num_test: int = 1000,
-        transform: Optional[Callable] = None,
-        pre_transform: Optional[Callable] = None,
-    ):
-        self.name = name
-        self.split = split.lower()
-        if self.split not in {"public", "full", "geom-gcn", "random"}:
-            raise ValueError(f"Unsupported Planetoid split: {split}")
-
-        super().__init__(root, transform, pre_transform)
-        self.data, self.slices = torch.load(self.processed_paths[0])
-
-        if self.split == "full":
-            self._use_full_split()
-        elif self.split == "random":
-            self._use_random_split(
-                num_train_per_class,
-                num_val,
-                num_test,
-            )
-
-    def _use_full_split(self):
-        data = self.get(0)
-        data.train_mask.fill_(True)
-        data.train_mask[data.val_mask | data.test_mask] = False
-        self.data, self.slices = self.collate([data])
-
-    def _use_random_split(self, train_per_class, num_val, num_test):
-        data = self.get(0)
-        data.train_mask.fill_(False)
-
-        for class_index in range(self.num_classes):
-            indices = (data.y == class_index).nonzero(as_tuple=False).view(-1)
-            indices = indices[
-                torch.randperm(indices.size(0))[:train_per_class]
-            ]
-            data.train_mask[indices] = True
-
-        remaining = (~data.train_mask).nonzero(as_tuple=False).view(-1)
-        remaining = remaining[torch.randperm(remaining.size(0))]
-
-        data.val_mask.fill_(False)
-        data.val_mask[remaining[:num_val]] = True
-        data.test_mask.fill_(False)
-        data.test_mask[remaining[num_val : num_val + num_test]] = True
-        self.data, self.slices = self.collate([data])
-
-    @property
-    def raw_dir(self) -> str:
-        if self.split == "geom-gcn":
-            return osp.join(self.root, self.name, "geom-gcn", "raw")
-        return osp.join(self.root, self.name, "raw")
-
-    @property
-    def processed_dir(self) -> str:
-        if self.split == "geom-gcn":
-            return osp.join(self.root, self.name, "geom-gcn", "processed")
-        return osp.join(self.root, self.name, "processed")
-
-    @property
-    def raw_file_names(self) -> List[str]:
-        names = ["x", "tx", "allx", "y", "ty", "ally", "graph", "test.index"]
-        return [f"ind.{self.name.lower()}.{name}" for name in names]
-
-    @property
-    def processed_file_names(self) -> str:
-        return "data.pt"
-
-    def download(self):
-        for name in self.raw_file_names:
-            download_url(f"{self.url}/{name}", self.raw_dir)
-
-        if self.split == "geom-gcn":
-            for split_index in range(10):
-                base_url = (
-                    f"{self.geom_gcn_url}/splits/{self.name.lower()}"
-                )
-                download_url(
-                    f"{base_url}_split_0.6_0.2_{split_index}.npz",
-                    self.raw_dir,
-                )
-
-    def process(self):
-        data = read_planetoid_data(self.raw_dir, self.name)
-
-        if self.split == "geom-gcn":
-            train_masks, val_masks, test_masks = [], [], []
-            for split_index in range(10):
-                filename = (
-                    f"{self.name.lower()}_split_0.6_0.2_{split_index}.npz"
-                )
-                split = np.load(osp.join(self.raw_dir, filename))
-                train_masks.append(torch.from_numpy(split["train_mask"]))
-                val_masks.append(torch.from_numpy(split["val_mask"]))
-                test_masks.append(torch.from_numpy(split["test_mask"]))
-
-            data.train_mask = torch.stack(train_masks, dim=1)
-            data.val_mask = torch.stack(val_masks, dim=1)
-            data.test_mask = torch.stack(test_masks, dim=1)
-
-        if self.pre_transform is not None:
-            data = self.pre_transform(data)
-        torch.save(self.collate([data]), self.processed_paths[0])
-
-    def __repr__(self) -> str:
-        return f"{self.name}()"
-
-
-def data_mask(data):
+def data_mask(data, *, seed=0):
     """Create the semi-supervised Amazon split used by the experiments."""
-    torch.manual_seed(0)
+    torch.manual_seed(seed)
     train_per_class = {
         1: 20,
         10: 20,
@@ -148,13 +24,13 @@ def data_mask(data):
     return gen_masks(data.y, train_per_class, 30, 1)
 
 
-def data_mask_computersrandom(data):
-    torch.manual_seed(0)
+def data_mask_computersrandom(data, *, seed=0):
+    torch.manual_seed(seed)
     return gen_masks_computersrandom(data.y, 20, 30, 1)
 
 
-def data_mask_csrandom(data):
-    torch.manual_seed(0)
+def data_mask_csrandom(data, *, seed=0):
+    torch.manual_seed(seed)
     return gen_masks_csrandom(data.y, 20, 30, 1)
 
 
@@ -175,10 +51,7 @@ def _gen_masks_with_class_counts(
     for class_index in range(num_classes):
         class_indices = (labels == class_index).nonzero(as_tuple=False).view(-1)
         permutations = torch.stack(
-            [
-                torch.randperm(class_indices.size(0))
-                for _ in range(num_splits)
-            ],
+            [torch.randperm(class_indices.size(0)) for _ in range(num_splits)],
             dim=1,
         )
         class_indices = class_indices[permutations]
@@ -255,84 +128,41 @@ def make_longtailed_data_remove(
     train_mask,
 ):
     """Construct the long-tailed training graph by removing low-degree nodes."""
-    count_tensor = torch.as_tensor(class_counts, device=labels.device)
-    sorted_counts, sorted_classes = torch.sort(count_tensor, descending=True)
-
-    inverse_order = torch.empty_like(sorted_classes)
-    inverse_order[sorted_classes] = torch.arange(
-        num_classes,
-        device=sorted_classes.device,
-    )
-
+    counts = torch.as_tensor(class_counts, device=labels.device)
+    sorted_counts, order = counts.sort(descending=True)
+    target_counts = counts.tolist()
     decay = np.power(1 / ratio, 1 / (num_classes - 1))
-    sorted_target_counts = []
-    sorted_rounds = []
-    for rank in range(num_classes):
-        target_count = int(sorted_counts[0].item() * np.power(decay, rank))
-        if target_count < 1:
-            raise ValueError("Imbalance ratio leaves a class without samples.")
-        sorted_target_counts.append(
-            min(target_count, int(sorted_counts[rank].item()))
-        )
-        sorted_rounds.append(1 if rank == 0 else 10)
-
-    target_counts = [
-        sorted_target_counts[inverse_order[index].item()]
-        for index in range(num_classes)
-    ]
-    removal_rounds = [
-        sorted_rounds[inverse_order[index].item()]
-        for index in range(num_classes)
-    ]
-    remove_counts = [
-        int(count_tensor[index].item()) - target_counts[index]
-        for index in range(num_classes)
-    ]
-
-    removed_indices = [[] for _ in range(num_classes)]
-    node_indices = torch.arange(len(train_mask), device=labels.device)
-    original_mask = train_mask.clone()
-    class_indices = [
-        node_indices[(labels == class_index) & original_mask]
-        for class_index in range(num_classes)
-    ]
-
-    for class_index in sorted_classes.tolist():
-        for round_index in range(1, removal_rounds[class_index] + 1):
-            node_mask = labels.new_ones(labels.size(), dtype=torch.bool)
-            node_mask[sum(removed_indices, [])] = False
-
-            row, col = edge_index
-            edge_mask = node_mask[row] & node_mask[col]
-            degree = scatter_add(
-                torch.ones_like(col[edge_mask]),
-                col[edge_mask],
-                dim_size=labels.size(0),
-            )
-            class_degree = degree[class_indices[class_index]]
-
-            remove_count = (
-                round_index * remove_counts[class_index]
-            ) // removal_rounds[class_index]
-            _, local_remove_indices = torch.topk(
-                class_degree,
-                remove_count,
-                largest=False,
-            )
-            removed = class_indices[class_index][local_remove_indices]
-            removed_indices[class_index] = removed.tolist()
-
-    node_mask = labels.new_ones(labels.size(), dtype=torch.bool)
-    node_mask[sum(removed_indices, [])] = False
-
+    largest = sorted_counts[0].item()
+    class_indices = get_idx_info(labels, num_classes, train_mask)
+    rounds = 10
+    node_mask = torch.ones_like(train_mask)
     row, col = edge_index
+
+    for rank, class_index in enumerate(order.tolist()):
+        target = int(largest * np.power(decay, rank))
+        if target < 1:
+            raise ValueError("Imbalance ratio leaves a class without samples.")
+
+        count = target_counts[class_index]
+        if count <= target:
+            continue
+        target_counts[class_index] = target
+
+        # Recompute degrees after each round. The removal quota is cumulative.
+        indices = class_indices[class_index]
+        for step in range(1, rounds + 1):
+            quota = step * (count - target) // rounds
+            if not quota:
+                continue
+            edge_mask = node_mask[row] & node_mask[col]
+            degree = torch.bincount(col[edge_mask], minlength=labels.size(0))
+            lowest = degree[indices].topk(quota, largest=False).indices
+            node_mask[indices] = True
+            node_mask[indices[lowest]] = False
+
     edge_mask = node_mask[row] & node_mask[col]
     train_mask = node_mask & train_mask
-    index_info = [
-        node_indices[(labels == class_index) & train_mask]
-        for class_index in range(num_classes)
-    ]
-
+    index_info = get_idx_info(labels, num_classes, train_mask)
     return target_counts, train_mask, index_info, node_mask, edge_mask
 
 
