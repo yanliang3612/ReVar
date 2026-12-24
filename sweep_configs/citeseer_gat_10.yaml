@@ -2,7 +2,7 @@ program: sweep.py
 method: bayes
 name: citeseer_gat_10
 metric:
-  name: test_f1_mean
+  name: validation_f1_mean
   goal: maximize
 parameters:
   lr:

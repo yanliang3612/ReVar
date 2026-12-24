@@ -157,6 +157,7 @@ class BaseTrainer:
             "test_f1_std": f1_error,
             "val_acc": val_acc,
             "val_f1": val_f1,
+            "validation_f1_mean": val_f1,
             "train_acc": train_acc,
             "log_txt": log,
         }
