@@ -29,7 +29,7 @@
 <p>
   <strong>Correction notice</strong><br>
   We rechecked the numerical results in the camera-ready version of our NeurIPS 2023 paper
-  and found transcription errors in the GraphSMOTE row of Table 4.
+  and found a few numerical errors.
   We have submitted a corrected manuscript to arXiv. For the final results, please refer to
   <a href="https://arxiv.org/abs/2310.18765">the latest arXiv version</a>.
 </p>
