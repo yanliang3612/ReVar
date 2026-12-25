@@ -27,6 +27,14 @@
 </p>
 
 <p>
+  <strong>Correction notice</strong><br>
+  We rechecked the numerical results in the camera-ready version of our NeurIPS 2023 paper
+  and found transcription errors in the GraphSMOTE row of Table 4.
+  We have submitted a corrected manuscript to arXiv. For the final results, please refer to
+  <a href="https://arxiv.org/abs/2310.18765">the latest arXiv version</a>.
+</p>
+
+<p>
   <a href="mailto:yanliangfdu@gmail.com">
     <img src="https://readme-typing-svg.demolab.com?font=Inter&amp;weight=700&amp;size=18&amp;pause=1200&amp;color=C56A4A&amp;center=true&amp;vCenter=true&amp;width=860&amp;lines=Real-time+Q%26A+%E2%80%A2+code+contributions+%E2%80%A2+pull+requests;contact%3A+yanliangfdu%40gmail.com" alt="Real-time Q&amp;A, code contributions, pull requests, and contact">
   </a>
