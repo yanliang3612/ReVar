@@ -26,13 +26,6 @@
   <strong>The Thirty-seventh Annual Conference on Neural Information Processing Systems (NeurIPS), 2023</strong>
 </p>
 
-<p>
-  <strong>Correction notice</strong><br>
-  We rechecked the numerical results in the camera-ready version of our NeurIPS 2023 paper
-  and found a few numerical errors.
-  We have submitted a corrected manuscript to arXiv. For the final results, please refer to
-  <a href="https://arxiv.org/abs/2310.18765">the latest arXiv version</a>.
-</p>
 
 <p>
   <a href="mailto:yanliangfdu@gmail.com">
